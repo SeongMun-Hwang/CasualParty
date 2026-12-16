@@ -1512,6 +1512,49 @@ public sealed class CasualPartyRegressionTests
         yield return new ExitPlayMode();
     }
 
+    [UnityTest]
+    public IEnumerator BlockdokuQaPresetsKeepNormalProgressAndRestoreLastHand()
+    {
+        yield return new EnterPlayMode();
+        UseIsolatedSaves();
+        new GameObject("QA settings").AddComponent<SettingsManager>();
+        var load = LoadBlockdoku();
+        while (load.MoveNext()) yield return load.Current;
+        var normal = SavePaths.BoardDataPath;
+        var original = File.ReadAllText(normal);
+        try
+        {
+            foreach (var id in new[] { "FC06", "FC07", "SV02", "RESUME", "SV03", "SY01", "IN02", "GO01", "GO02", "GO03", "LIVE" })
+            {
+                var qa = GameManager_2D.Instance.GetComponent<BlockdokuQA>();
+                Assert.NotNull(qa);
+                qa.OpenScenario(id);
+                yield return null;
+                yield return null;
+                var game = GameManager_2D.Instance;
+                Assert.AreEqual(id != "LIVE", BlockdokuQA.Active, id);
+                Assert.AreEqual(id == "LIVE", SavePaths.BoardDataPath == normal);
+                Assert.AreEqual(original, File.ReadAllText(normal));
+                Assert.AreEqual(id == "GO01", game.IsGameOver(), id);
+                var hand = game.blockSpawner.GetSpawnedBlocks();
+                if (id == "IN02") Assert.AreEqual(3, hand.Count(b => b.GetComponent<Block_2D>().GetShape().Count == 5));
+                if (id == "RESUME") { Assert.AreEqual(237, game.GetScore()); Assert.AreEqual(3, hand.Count); }
+                if (id == "LIVE") { Assert.AreEqual(0, game.GetBestScore()); break; }
+                if (id == "GO01" || id == "IN02" || id == "RESUME" || id == "SV03") continue;
+                var dot = hand.Single(b => b.GetComponent<Block_2D>().GetShape().Count == 1).GetComponent<Block_2D>();
+                var position = id.StartsWith("GO") ? Vector2Int.one : id == "SY01" ? new Vector2Int(7, 1) : new Vector2Int(8, 0);
+                game.blockSpawner.BlockPlaced(dot.gameObject, position, dot.GetShape(), dot.blockColor);
+                UnityEngine.Object.Destroy(dot.gameObject);
+                if (id.StartsWith("GO")) Assert.True(game.IsGameOver());
+                else Assert.AreEqual(id == "FC06" ? 19 : id == "SY01" ? 37 : 237, game.GetScore());
+                for (int frame = 0; game.blockSpawner.IsProcessingPlacement && frame < 5000; frame++) yield return null;
+                Assert.False(game.blockSpawner.IsProcessingPlacement);
+            }
+        }
+        finally { BlockdokuQA.ResetSession(); }
+        yield return new ExitPlayMode();
+    }
+
     private IEnumerator LoadBlockdoku()
     {
         var operation = SceneManager.LoadSceneAsync("Blockdoku_2D");

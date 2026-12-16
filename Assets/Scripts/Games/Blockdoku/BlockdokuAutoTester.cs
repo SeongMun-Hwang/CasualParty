@@ -4,6 +4,18 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine.SceneManagement;
 using System.IO;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+using System.Text;
+using UnityEngine.UI;
+using Board = GridManager_2D.SaveData_2D;
+using Piece = BlockSpawner_2D.BlockSaveData_2D;
+using ArgumentException = System.ArgumentException;
+using InvalidOperationException = System.InvalidOperationException;
+using DateTime = System.DateTime;
+using Exception = System.Exception;
+using UnauthorizedAccessException = System.UnauthorizedAccessException;
+#endif
+
 
 public class BlockdokuAutoTester : MonoBehaviour
 {
@@ -354,6 +366,315 @@ public class BlockdokuAutoTesterEditor : UnityEditor.Editor
             UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
             UnityEditor.SceneView.RepaintAll();
         }
+    }
+}
+#endif
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+// Session-only mode. A cold launch always starts with the player's files.
+// Resume explicitly reopens the separate QA save after process termination.
+[DisallowMultipleComponent]
+public sealed class BlockdokuQA : MonoBehaviour
+{
+    public static bool Active { get; private set; }
+    static string scenario;
+    static string measurement;
+    GameManager_2D game;
+    GameObject menu;
+    GameObject shield;
+    Text launchLabel;
+    Text status;
+    RectTransform safe;
+    bool measuring;
+    bool switching;
+    readonly Color navy = new Color32(20, 43, 72, 255);
+    readonly Color blue = new Color32(39, 91, 151, 255);
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    public static void ResetSession()
+    {
+        Active = false;
+        scenario = measurement = null;
+    }
+
+    public static void LogBoard(string action, Board data)
+    {
+        var line = new StringBuilder("[BDQA] ").Append(DateTime.UtcNow.ToString("O")).Append(' ').Append(action)
+            .Append(" score=").Append(data.score).Append(" combo=").Append(data.combo).Append(" board=");
+        foreach (bool cell in data.cellOccupiedStates) line.Append(cell ? '1' : '0');
+        line.Append(" hand(slot:index:rotation)=");
+        if (data.blocks?.blocks != null)
+            foreach (var item in data.blocks.blocks)
+                if (item != null) line.Append($" {item.spawnIndex}:{item.blockArrayIndex}:{item.rotationStep}");
+        Debug.Log(line.ToString());
+    }
+
+    public static Board BuildBoard(string id, BlockSpawner_2D spawner)
+    {
+        var board = new Board { blocks = new BlockSpawner_2D.BlockSaveDatas_2D { blocks = new List<Piece>() } };
+        for (int i = 0; i < 81; i++) board.cellColors.Add((Color)new Color32(64, 160, 235, 255));
+        void Add(string name, int rotation = 0)
+        {
+            int index = spawner.AllPossibleBlocks.FindIndex(b => b.name == name);
+            if (index < 0) throw new InvalidOperationException("Missing Blockdoku asset: " + name);
+            board.blocks.blocks.Add(new Piece { blockArrayIndex = index, spawnIndex = board.blocks.blocks.Count,
+                rotationStep = rotation, blockColor = Color.yellow });
+        }
+
+        switch (id)
+        {
+            case "FC06":
+            case "FC07":
+            case "SV02":
+                for (int c = 0; c < 8; c++)
+                {
+                    board.cellOccupiedStates[c] = true;
+                    if (id == "FC06") board.cellOccupiedStates[36 + c] = true;
+                }
+                if (id == "FC06") board.cellOccupiedStates[45] = true;
+                Add("Dot");
+                break;
+            case "GO01":
+            case "GO02":
+            case "GO03":
+                for (int r = 0; r < 9; r += 2)
+                    for (int c = 0; c < 9; c += 2) board.cellOccupiedStates[r * 9 + c] = true;
+                Add("O");
+                if (id != "GO01") Add("Dot");
+                if (id == "GO03") board.score = SaveManager.LoadData<PersonalData>("personal.json").bestScore + 10;
+                break;
+            case "IN02":
+                Add("I5"); Add("I5", 1); Add("I5");
+                break;
+            case "SV03":
+                Add("Dot"); Add("O"); Add("I5", 1);
+                break;
+            case "SY01":
+                board.cellOccupiedStates[10] = true;
+                Add("Dot");
+                break;
+            default: throw new ArgumentException(id);
+        }
+        return board;
+    }
+
+    bool Busy()
+    {
+        if (switching || GameNavigation.IsTransitioning || RankingOverlay.IsOpen || game.blockSpawner.IsProcessingPlacement ||
+            (AdManager.Instance != null && AdManager.Instance.IsShowingAd) ||
+            (BlockdokuAutoTester.Instance != null && BlockdokuAutoTester.Instance.isTesting)) return true;
+        foreach (var go in game.blockSpawner.GetSpawnedBlocks())
+            if (go && go.GetComponent<Block_2D>().IsDragging) return true;
+        return false;
+    }
+
+    public void OpenScenario(string id)
+    {
+        if (Busy() || measuring) return;
+        bool previous = Active;
+        Active = id != "LIVE";
+        try
+        {
+            if (id == "RESUME")
+            {
+                if (!SaveManager.Exists("save.json"))
+                {
+                    Active = previous;
+                    status.text = "No QA save found";
+                    return;
+                }
+            }
+            else if (Active)
+            {
+                var board = BuildBoard(id, game.blockSpawner);
+                SaveManager.SaveData("save.json", board);
+                if (!SaveManager.TryLoadData<Board>("save.json", out var saved) ||
+                    JsonUtility.ToJson(saved) != JsonUtility.ToJson(board))
+                {
+                    Active = previous;
+                    status.text = "QA save failed";
+                    return;
+                }
+            }
+        }
+        catch
+        {
+            Active = previous;
+            throw;
+        }
+        scenario = id;
+        switching = true;
+        game.PrepareQaReload();
+        menu.SetActive(false);
+        SceneManager.LoadScene(game.gameObject.scene.name);
+    }
+
+    void Start()
+    {
+        game = GetComponent<GameManager_2D>();
+        var canvas = new GameObject("Blockdoku QA", typeof(Canvas), typeof(GraphicRaycaster)).GetComponent<Canvas>();
+        canvas.transform.SetParent(transform, false);
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 32000;
+        safe = Rect(canvas.transform, "Safe area", 0, 0, 1, 1);
+        UpdateBounds();
+        shield = Rect(canvas.transform, "Measurement input shield", 0, 0, 1, 1).gameObject;
+        shield.transform.SetAsFirstSibling();
+        shield.AddComponent<Image>().color = Color.clear;
+        shield.SetActive(false);
+        launchLabel = ButtonAt(safe, Active ? "QA *" : "QA", .01f, .096f, .135f, .14f, Toggle);
+        if (Active)
+        {
+            var hint = scenario switch
+            {
+                "FC06" or "FC07" or "SV02" => "Dot > (0,8)",
+                "GO02" or "GO03" => "Dot > (1,1)",
+                "SY01" => "Dot > (1,7)",
+                _ => "Local only"
+            };
+            Label(safe, scenario + "  " + hint, .15f, .096f, .59f, .14f).color = navy;
+        }
+        menu = Rect(safe, "QA controls", 0, 0, 1, 1).gameObject;
+        menu.AddComponent<Image>().color = new Color(0.025f, .065f, .14f, .97f);
+        Label(menu.transform, "BLOCKDOKU   /   QA", .06f, .03f, .94f, .09f);
+        status = Label(menu.transform, "", .03f, .095f, .97f, .175f);
+        string[] ids = { "FC06", "FC07", "SV02", "SV03", "GO01", "GO02", "GO03", "IN02", "SY01", "RESUME" };
+        string[] labels = { "FC06   9 left", "FC07   Full clear", "SV02   Last piece", "SV03   Save hand",
+            "GO01   No moves", "GO02   One move", "GO03   New best", "IN02   Long pieces", "SY01   Mirror", "Resume QA save" };
+        for (int i = 0; i < ids.Length; i++)
+        {
+            string id = ids[i];
+            float x = .04f + (i % 2) * .47f, y = .19f + (i / 2) * .082f;
+            ButtonAt(menu.transform, labels[i], x, y, x + .45f, y + .073f, () => OpenScenario(id));
+        }
+        ButtonAt(menu.transform, "Idle 30s", .04f, .6f, .49f, .67f, () => Measure(false));
+        ButtonAt(menu.transform, "FX02   FX x30", .51f, .6f, .96f, .67f, () => Measure(true));
+        ButtonAt(menu.transform, "Normal game", .04f, .69f, .49f, .76f, () => OpenScenario("LIVE"));
+        ButtonAt(menu.transform, "Close", .51f, .69f, .96f, .76f, Toggle);
+        Label(menu.transform, "Presets replace QA save only. No QA score uploads.", .04f, .77f, .96f, .825f);
+        menu.SetActive(false);
+    }
+
+    void Toggle()
+    {
+        if (measuring)
+        {
+            StopAllCoroutines();
+            FinishSample("Cancelled");
+            return;
+        }
+        if (menu.activeSelf) { menu.SetActive(false); return; }
+        if (Busy()) return;
+        status.text = $"{(Active ? "QA" : "Normal")}   Score {game.GetScore()}   Combo {game.combo}   Best {game.GetBestScore()}\n" +
+            (measurement ?? "Board coordinates start at (0,0)");
+        menu.SetActive(true);
+    }
+
+    void Measure(bool fx)
+    {
+        if (!Active || game.IsGameOver() || Busy())
+        {
+            status.text = "Load a playable QA preset first";
+            return;
+        }
+        menu.SetActive(false);
+        measuring = true;
+        shield.SetActive(true);
+        launchLabel.text = "Stop";
+        StartCoroutine(Sample(fx));
+    }
+
+    void FinishSample(string result)
+    {
+        measuring = false;
+        measurement = result;
+        shield.SetActive(false);
+        launchLabel.text = "QA *";
+        Toggle();
+    }
+
+    IEnumerator Sample(bool fx)
+    {
+        var values = new List<float>(10000);
+        var grid = game.gridManager;
+        yield return new WaitForSecondsRealtime(1);
+        if (fx)
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                grid.PlayFullClearAnimation();
+                if (!grid.BorderEffect || !grid.BorderEffect.IsPlaying)
+                {
+                    FinishSample("Effect unavailable");
+                    yield break;
+                }
+                do { yield return null; values.Add(Time.unscaledDeltaTime * 1000); }
+                while (grid.BorderEffect.IsPlaying);
+            }
+        }
+        else
+        {
+            float end = Time.realtimeSinceStartup + 30;
+            do { yield return null; values.Add(Time.unscaledDeltaTime * 1000); } while (Time.realtimeSinceStartup < end);
+        }
+        var name = (fx ? "FX30" : "Idle30") + "-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + ".csv";
+        var csv = new StringBuilder("frame_ms\n");
+        foreach (var ms in values) csv.AppendLine(ms.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+        values.Sort();
+        float p95 = values[Mathf.CeilToInt(values.Count * .95f) - 1];
+        float slow = 100f * values.FindAll(v => v > 33.3f).Count / values.Count;
+        measurement = $"{(fx ? "FX30" : "Idle30")}   p95 {p95:F2}ms   >33.3ms {slow:F1}%";
+        string file = Path.Combine(SaveManager.DataDirectory, name);
+        try { File.WriteAllText(file, csv.ToString()); Debug.Log("[BDQA] " + measurement + " " + file); }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        { Debug.LogWarning(e.Message); measurement += " / CSV failed"; }
+        FinishSample(measurement);
+    }
+
+    void OnApplicationPause(bool paused)
+    {
+        if (paused && measuring) Toggle();
+    }
+
+    void UpdateBounds()
+    {
+        var area = Screen.safeArea;
+        if (area.width <= 0 || area.height <= 0) return;
+        var screen = new Vector2(Screen.width, Screen.height);
+        safe.anchorMin = area.min / screen;
+        safe.anchorMax = area.max / screen;
+    }
+
+    static RectTransform Rect(Transform root, string name, float l, float t, float r, float b)
+    {
+        var rect = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
+        rect.SetParent(root, false);
+        rect.anchorMin = new Vector2(l, 1 - b);
+        rect.anchorMax = new Vector2(r, 1 - t);
+        rect.offsetMin = rect.offsetMax = Vector2.zero;
+        return rect;
+    }
+
+    static Text Label(Transform parent, string value, float l, float t, float r, float b)
+    {
+        var text = Rect(parent, value, l, t, r, b).gameObject.AddComponent<Text>();
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.resizeTextForBestFit = true;
+        text.resizeTextMinSize = 8;
+        text.resizeTextMaxSize = 64;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.raycastTarget = false;
+        text.text = value;
+        return text;
+    }
+
+    Text ButtonAt(Transform parent, string title, float l, float t, float r, float b, UnityEngine.Events.UnityAction click)
+    {
+        var go = Rect(parent, title, l, t, r, b).gameObject;
+        var image = go.AddComponent<Image>();
+        image.color = blue;
+        go.AddComponent<Button>().onClick.AddListener(click);
+        return Label(go.transform, title, .04f, .15f, .96f, .85f);
     }
 }
 #endif

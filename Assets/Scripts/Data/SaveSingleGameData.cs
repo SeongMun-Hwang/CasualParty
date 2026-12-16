@@ -3,10 +3,10 @@ using UnityEngine;
 
 public static class SavePaths
 {
-    public static string BlockDataPath => SaveManager.DataDirectory + "/blockData.json";
-    public static string BoardDataPath => SaveManager.DataDirectory + "/save.json";
+    public static string BlockDataPath => SaveManager.FilePath("blockData.json");
+    public static string BoardDataPath => SaveManager.FilePath("save.json");
     public static string SettingDataPath => SaveManager.DataDirectory + "/setting.json";
-    public static string PersonalDataPath => SaveManager.DataDirectory + "/personal.json";
+    public static string PersonalDataPath => SaveManager.FilePath("personal.json");
     public static string TenSumDataPath => SaveManager.DataDirectory + "/TenSum.json";
     public static string MineSweeperDataPath => SaveManager.DataDirectory + "/MineSweeper.json";
 }

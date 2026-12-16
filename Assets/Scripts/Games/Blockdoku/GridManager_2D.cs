@@ -590,6 +590,9 @@ public class GridManager_2D : MonoBehaviour
                 else grid[r, c].SetEmpty();
             }
         LoadedBlocks = data.blocks;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (BlockdokuQA.Active) BlockdokuQA.LogBoard("LOADED", data);
+#endif
         return (Mathf.Max(0, data.score), Mathf.Max(0, data.combo));
     }
 }

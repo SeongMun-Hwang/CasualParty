@@ -42,6 +42,9 @@ public class GameManager_2D : MonoBehaviour, IGameManager
 
     void Start()
     {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (!TryGetComponent<BlockdokuQA>(out _)) gameObject.AddComponent<BlockdokuQA>();
+#endif
         Debug.Log("GameManager_2D Start called.");
         Debug.Log($"BoardDataPath exists: {File.Exists(BoardDataPath)}");
         Debug.Log($"GridManager is null in Start: {gridManager == null}");
@@ -228,6 +231,14 @@ public class GameManager_2D : MonoBehaviour, IGameManager
             OnBestScoreChanged?.Invoke(bestScore);
         }
         SavePersonalData();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (BlockdokuQA.Active)
+        {
+            RemoveGameData();
+            OnGameOver?.Invoke(true);
+            return;
+        }
+#endif
         if (PlayGamesService.Instance != null) PlayGamesService.Instance.SubmitScore(LeaderboardKind.Blockdoku, score);
         RemoveGameData(); 
 
@@ -248,6 +259,9 @@ public class GameManager_2D : MonoBehaviour, IGameManager
     public void RestartGame()
     {
         GameNavigation.Load(SceneManager.GetActiveScene().name, RemoveGameData,
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            BlockdokuQA.Active ||
+#endif
             isGameOver ? (MinigameType?)null : MinigameType.Blockdoku);
     }
 
@@ -301,6 +315,10 @@ public class GameManager_2D : MonoBehaviour, IGameManager
         Debug.Log("2D Game data loaded!");
     }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    // The next scene owns the newly selected save path, never flush the outgoing board into it.
+    public void PrepareQaReload() => boardReady = false;
+#endif
     private void OnApplicationPause(bool paused)
     {
         if (paused && boardReady && !isGameOver && gridManager != null && blockSpawner != null) SaveGameData();

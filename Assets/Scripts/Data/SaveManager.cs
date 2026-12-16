@@ -19,15 +19,28 @@ public static class SaveManager
             return Application.persistentDataPath;
         }
     }
+    public static string FilePath(string fileName)
+    {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (BlockdokuQA.Active && (fileName == "save.json" || fileName == "personal.json" || fileName == "blockData.json"))
+            fileName = "bdqa-" + fileName;
+#endif
+        return Path.Combine(DataDirectory, fileName);
+    }
+
     public static void SaveData<T>(string fileName, T data)
     {
-        string path = Path.Combine(DataDirectory, fileName);
+        string path = FilePath(fileName);
         string temporary = path + ".tmp";
         try
         {
             File.WriteAllText(temporary, JsonUtility.ToJson(data));
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if (BlockdokuQA.Active && fileName == "save.json" && data is GridManager_2D.SaveData_2D board)
+                BlockdokuQA.LogBoard("SAVED", board);
+#endif
 #if UNITY_EDITOR
             OnSavedForTests?.Invoke(fileName);
 #endif
@@ -46,7 +59,7 @@ public static class SaveManager
     public static bool TryLoadData<T>(string fileName, out T data)
     {
         data = default;
-        string path = Path.Combine(DataDirectory, fileName);
+        string path = FilePath(fileName);
         if (!File.Exists(path)) return false;
         try
         {
@@ -62,12 +75,12 @@ public static class SaveManager
 
     public static bool Exists(string fileName)
     {
-        return File.Exists(Path.Combine(DataDirectory, fileName));
+        return File.Exists(FilePath(fileName));
     }
 
     public static void Delete(string fileName)
     {
-        string path = Path.Combine(DataDirectory, fileName);
+        string path = FilePath(fileName);
         if (File.Exists(path))
         {
             File.Delete(path);
