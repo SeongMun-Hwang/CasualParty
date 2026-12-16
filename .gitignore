@@ -76,3 +76,6 @@ TestingResults.csv
 
 # Local project documentation
 /[Dd]ocs/
+
+# Local job application documents and portfolio drafts
+/Job_apply/
