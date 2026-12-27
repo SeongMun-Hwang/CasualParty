@@ -10,6 +10,19 @@ public sealed class LeaderboardSettings : ScriptableObject
     public string mineSweeperBeginner;
     public string mineSweeperIntermediate;
     public string mineSweeperAdvanced;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    [Tooltip("Dedicated QA leaderboard only. Leave empty to disable QA uploads.")]
+    public string blockdokuQa;
+
+    public string QaBoardId()
+    {
+        string id = blockdokuQa?.Trim();
+        if (string.IsNullOrEmpty(id)) return null;
+        foreach (LeaderboardKind kind in System.Enum.GetValues(typeof(LeaderboardKind)))
+            if (id == GetId(kind)?.Trim()) return null;
+        return id;
+    }
+#endif
 
     public string GetId(LeaderboardKind kind)
     {

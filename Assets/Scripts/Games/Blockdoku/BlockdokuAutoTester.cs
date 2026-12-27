@@ -379,6 +379,10 @@ public sealed class BlockdokuQA : MonoBehaviour
     public static bool Active { get; private set; }
     static string scenario;
     static string measurement;
+    static int rankBest;
+    GameObject ranks;
+    InputField baseline;
+    Text rankInfo;
     GameManager_2D game;
     GameObject menu;
     GameObject shield;
@@ -395,6 +399,7 @@ public sealed class BlockdokuQA : MonoBehaviour
     {
         Active = false;
         scenario = measurement = null;
+        rankBest = 1000;
     }
 
     public static void LogBoard(string action, Board data)
@@ -437,10 +442,14 @@ public sealed class BlockdokuQA : MonoBehaviour
             case "GO01":
             case "GO02":
             case "GO03":
+            case "RK01":
+            case "RK02":
                 for (int r = 0; r < 9; r += 2)
                     for (int c = 0; c < 9; c += 2) board.cellOccupiedStates[r * 9 + c] = true;
                 Add("O");
-                if (id != "GO01") Add("Dot");
+                if (id == "GO02" || id == "GO03") Add("Dot");
+                if (id == "RK01") board.score = rankBest + 1;
+                if (id == "RK02") board.score = rankBest - 1;
                 if (id == "GO03") board.score = SaveManager.LoadData<PersonalData>("personal.json").bestScore + 10;
                 break;
             case "IN02":
@@ -468,6 +477,20 @@ public sealed class BlockdokuQA : MonoBehaviour
         return false;
     }
 
+    public bool RunRanking(string id, string input)
+    {
+        if (Busy() || measuring || (id != "RK01" && id != "RK02")) return false;
+        if (!int.TryParse(input, out var value) || value < 1 || value > 999999999 ||
+            (id == "RK02" && value < 2))
+        {
+            rankInfo.text = "Best: 1 - 999999999 (RK02: minimum 2)";
+            return false;
+        }
+        rankBest = value;
+        OpenScenario(id);
+        return switching;
+    }
+
     public void OpenScenario(string id)
     {
         if (Busy() || measuring) return;
@@ -487,6 +510,17 @@ public sealed class BlockdokuQA : MonoBehaviour
             else if (Active)
             {
                 var board = BuildBoard(id, game.blockSpawner);
+                if (id == "RK01" || id == "RK02")
+                {
+                    SaveManager.SaveData("personal.json", new PersonalData { bestScore = rankBest });
+                    if (!SaveManager.TryLoadData<PersonalData>("personal.json", out var seeded) ||
+                        seeded.bestScore != rankBest)
+                    {
+                        Active = previous;
+                        rankInfo.text = "QA best save failed";
+                        return;
+                    }
+                }
                 SaveManager.SaveData("save.json", board);
                 if (!SaveManager.TryLoadData<Board>("save.json", out var saved) ||
                     JsonUtility.ToJson(saved) != JsonUtility.ToJson(board))
@@ -551,8 +585,66 @@ public sealed class BlockdokuQA : MonoBehaviour
         ButtonAt(menu.transform, "FX02   FX x30", .51f, .6f, .96f, .67f, () => Measure(true));
         ButtonAt(menu.transform, "Normal game", .04f, .69f, .49f, .76f, () => OpenScenario("LIVE"));
         ButtonAt(menu.transform, "Close", .51f, .69f, .96f, .76f, Toggle);
-        Label(menu.transform, "Presets replace QA save only. No QA score uploads.", .04f, .77f, .96f, .825f);
+        ButtonAt(menu.transform, "RK01 / RK02   Ranking test", .04f, .77f, .96f, .835f, ShowRanks);
+        BuildRanks();
         menu.SetActive(false);
+    }
+
+    bool RankResult => Active && (scenario == "RK01" || scenario == "RK02") && game.IsGameOver();
+
+    void BuildRanks()
+    {
+        ranks = Rect(safe, "QA Ranking", 0, 0, 1, 1).gameObject;
+        ranks.AddComponent<Image>().color = navy;
+        var root = ranks.transform;
+        Label(root, "RANKING   /   QA ONLY", .05f, .04f, .95f, .1f);
+        rankInfo = Label(root, "", .04f, .12f, .96f, .215f);
+        Label(root, "Starting best", .05f, .24f, .46f, .32f);
+        var input = Rect(root, "Best score", .48f, .24f, .95f, .32f);
+        input.gameObject.AddComponent<Image>().color = blue;
+        var number = Label(input, "", .04f, .1f, .96f, .9f);
+        number.resizeTextForBestFit = false;
+        number.fontSize = Mathf.Clamp(Mathf.RoundToInt(Screen.width * .05f), 16, 60);
+        baseline = input.gameObject.AddComponent<InputField>();
+        baseline.textComponent = number;
+        baseline.contentType = InputField.ContentType.IntegerNumber;
+        baseline.characterLimit = 9;
+        ButtonAt(root, "RK01   Best + 1", .04f, .35f, .49f, .43f, () => RunRanking("RK01", baseline.text));
+        ButtonAt(root, "RK02   Best - 1", .51f, .35f, .96f, .43f, () => RunRanking("RK02", baseline.text));
+        Label(root, "Replaces QA save and QA best. Ends the round.", .04f, .445f, .96f, .49f);
+        ButtonAt(root, "Send result to QA board", .04f, .51f, .96f, .59f, () => ServerAction(true));
+        ButtonAt(root, "Open QA board", .04f, .61f, .96f, .69f, () => ServerAction(false));
+        ButtonAt(root, "Back", .04f, .73f, .96f, .805f, () => ranks.SetActive(false));
+        ranks.SetActive(false);
+    }
+
+    void ShowRanks()
+    {
+        ranks.SetActive(true);
+        baseline.text = (RankResult ? game.GetBestScore() : rankBest).ToString();
+        var service = PlayGamesService.Instance;
+        string result = RankResult ? $"{scenario}   Start {rankBest}   Final {game.GetScore()}   Best {game.GetBestScore()}" : "Enter a test best score";
+        rankInfo.text = result + "\n" + (!service || !service.HasQaBoard ? "Local only - QA board not configured" :
+            !service.IsAuthenticated ? "Sign in for QA uploads" : "Dedicated QA board available");
+    }
+
+    void ServerAction(bool send)
+    {
+        var service = PlayGamesService.Instance;
+        if (!service || !service.HasQaBoard) { rankInfo.text = "Set a separate Blockdoku QA board ID"; return; }
+        if (!service.IsAuthenticated) { rankInfo.text = "Sign in first"; return; }
+        if (service.QaSending || service.IsLeaderboardBusy) return;
+        if (!send) { service.ShowQaBoard(); return; }
+        if (!RankResult) { rankInfo.text = "Run RK01 or RK02 first"; return; }
+        service.UploadQaScore(game.GetScore());
+        StartCoroutine(WatchUpload(service));
+    }
+
+    IEnumerator WatchUpload(PlayGamesService service)
+    {
+        rankInfo.text = service.QaRankStatus;
+        while (service && service.QaSending) yield return null;
+        if (service) rankInfo.text = service.QaRankStatus + "\nOpen QA board to verify the best";
     }
 
     void Toggle()
