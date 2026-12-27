@@ -1463,14 +1463,10 @@ public sealed class CasualPartyRegressionTests
     {
         public bool Success;
         public int Calls;
-        public string Board;
-        public long Value;
 
         public IEnumerator Upload(string leaderboardId, long value, Action<ScoreUploadResult> completed)
         {
             Calls++;
-            Board = leaderboardId;
-            Value = value;
             yield return null;
             completed(Success ? ScoreUploadResult.Confirmed() : ScoreUploadResult.Failed("Simulated server failure."));
         }
@@ -1554,65 +1550,6 @@ public sealed class CasualPartyRegressionTests
                 for (int frame = 0; game.blockSpawner.IsProcessingPlacement && frame < 5000; frame++) yield return null;
                 Assert.False(game.blockSpawner.IsProcessingPlacement);
             }
-        }
-        finally { BlockdokuQA.ResetSession(); }
-        yield return new ExitPlayMode();
-    }
-
-    [UnityTest]
-    public IEnumerator BlockdokuRankingQaSeparatesTestAndProductionScores()
-    {
-        yield return new EnterPlayMode();
-        UseIsolatedSaves();
-        new GameObject("QA settings").AddComponent<SettingsManager>();
-        var load = LoadBlockdoku();
-        while (load.MoveNext()) yield return load.Current;
-        yield return null;
-        var uploader = new FakeScoreUploader { Success = true };
-        var box = new ScoreOutbox();
-        var service = PrepareScoreUploadTest(uploader, box);
-        var config = (LeaderboardSettings)typeof(PlayGamesService).GetField("settings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service);
-        var original = File.ReadAllText(SavePaths.BoardDataPath);
-        try
-        {
-            var qa = GameManager_2D.Instance.GetComponent<BlockdokuQA>();
-            Assert.False(qa.RunRanking("RK02", "1"));
-            Assert.False(qa.RunRanking("RK01", "-2"));
-            Assert.True(qa.RunRanking("RK01", "1234"));
-            yield return null;
-            yield return null;
-            var game = GameManager_2D.Instance;
-            Assert.True(game.IsGameOver() && game.IsNewBest);
-            Assert.AreEqual(1235, game.GetScore());
-            Assert.AreEqual(1235, game.GetBestScore());
-            Assert.AreEqual(0, uploader.Calls);
-            service.UploadQaScore(1235);
-            config.blockdokuQa = " test-blockdoku ";
-            service.UploadQaScore(1235);
-            Assert.AreEqual(0, uploader.Calls);
-            config.blockdokuQa = "qa-only";
-            service.UploadQaScore(1235);
-            while (service.QaSending) yield return null;
-            Assert.AreEqual("qa-only", uploader.Board);
-            Assert.AreEqual(1235, uploader.Value);
-            Assert.True(game.GetComponent<BlockdokuQA>().RunRanking("RK02", "1235"));
-            yield return null;
-            yield return null;
-            game = GameManager_2D.Instance;
-            Assert.True(game.IsGameOver() && !game.IsNewBest);
-            Assert.AreEqual(1234, game.GetScore());
-            Assert.AreEqual(1235, game.GetBestScore());
-            Assert.AreEqual(1235, SaveManager.LoadData<PersonalData>("personal.json").bestScore);
-            service.UploadQaScore(game.GetScore());
-            while (service.QaSending) yield return null;
-            Assert.AreEqual(1234, uploader.Value);
-            Assert.AreEqual(2, uploader.Calls);
-            Assert.AreEqual(0, box.scores.Count);
-            game.GetComponent<BlockdokuQA>().OpenScenario("LIVE");
-            yield return null;
-            yield return null;
-            Assert.AreEqual(original, File.ReadAllText(SavePaths.BoardDataPath));
-            Assert.AreEqual(0, GameManager_2D.Instance.GetBestScore());
         }
         finally { BlockdokuQA.ResetSession(); }
         yield return new ExitPlayMode();

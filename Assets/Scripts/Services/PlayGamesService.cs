@@ -213,52 +213,6 @@ public sealed class PlayGamesService : MonoBehaviour
         finally { openingLeaderboard = false; }
     }
 
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
-    // Diagnostic uploads never enter the persistent queue or retry against a live board.
-    public string QaRankStatus { get; private set; }
-    public bool QaSending { get; private set; }
-    public bool HasQaBoard => settings && settings.QaBoardId() != null;
-
-    public void UploadQaScore(int value)
-    {
-        if (!BlockdokuQA.Active || !HasQaBoard || !IsAuthenticated || value <= 0 ||
-            QaSending || IsLeaderboardBusy) return;
-        StartCoroutine(UploadQaRoutine(settings.QaBoardId(), value, playerId));
-    }
-
-    private IEnumerator UploadQaRoutine(string id, int value, string owner)
-    {
-        QaSending = true;
-        QaRankStatus = $"Sending {value}...";
-        try
-        {
-            ScoreUploadResult result = null;
-            yield return scoreUploader.Upload(id, value, response => result = response);
-            QaRankStatus = !IsAuthenticated || owner != playerId ? "Account changed" :
-                result?.Success == true ? $"Confirmed {value}" : $"Unconfirmed {value}";
-            Debug.Log($"[BDQA] {QaRankStatus} board={id} {result?.Error}");
-        }
-        finally { QaSending = false; }
-    }
-
-    public void ShowQaBoard()
-    {
-#if UNITY_ANDROID && !UNITY_EDITOR
-        if (!HasQaBoard || !IsAuthenticated || IsLeaderboardBusy || QaSending) return;
-        IsLeaderboardVisible = true;
-        try
-        {
-            PlayGamesPlatform.Instance.ShowLeaderboardUI(settings.QaBoardId(), result =>
-            {
-                IsLeaderboardVisible = false;
-                if (result != UIStatus.Valid) QaRankStatus = "Cannot open QA board";
-            });
-        }
-        catch (Exception e) { IsLeaderboardVisible = false; Debug.LogWarning(e.Message); }
-#endif
-    }
-#endif
-
     public void SubmitScore(LeaderboardKind kind, long value)
     {
         // Guest records stay local. Pending uploads belong to the account that earned them.
